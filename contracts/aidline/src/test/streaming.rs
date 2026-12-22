@@ -175,3 +175,80 @@ fn any_split_beneficiary_can_trigger_claim_streamed_for_and_outsiders_are_reject
     assert_eq!(s.token.balance(&a), 300);
     assert_eq!(s.token.balance(&b), 200);
 }
+
+#[test]
+fn repeated_micro_claims_do_not_skew_split_payout_dust_to_beneficiary_zero() {
+    let s = Setup::new();
+    let (a, b) = (Address::generate(&s.env), Address::generate(&s.env));
+    let mut beneficiaries = vec![&s.env];
+    beneficiaries.push_back(crate::Beneficiary {
+        to: a.clone(),
+        bps: 5_000,
+    });
+    beneficiaries.push_back(crate::Beneficiary {
+        to: b.clone(),
+        bps: 5_000,
+    });
+
+    // 10_000 tokens streamed over 10 days; claim 10 times.
+    let id = s.client.create_campaign_beneficiaries(
+        &s.creator,
+        &beneficiaries,
+        &s.verifier,
+        &s.token.address,
+        &CampaignKind::Emergency,
+        &String::from_str(&s.env, "ipfs://split-micro"),
+        &(s.env.ledger().timestamp() + 30 * DAY),
+        &vec![&s.env, 10_000],
+    );
+    s.env.as_contract(&s.client.address, || {
+        crate::storage::set_milestone_stream_days(&s.env, id, &vec![&s.env, 10]);
+    });
+    let donor = s.donor(10_000);
+    s.client.donate(&donor, &id, &10_000);
+    s.client.approve_milestone(&id, &s.proof());
+
+    for _ in 0..10 {
+        jump(&s, DAY);
+        s.client.claim_streamed_for(&a, &id);
+    }
+    assert_eq!(s.token.balance(&a), 5_000);
+    assert_eq!(s.token.balance(&b), 5_000);
+
+    // 1-stroop micro-claims: 10 claims of 1 stroop each over a 10-token stream
+    // must still split 5/5 rather than sending all 10 stroops of dust to a.
+    let (c, d) = (Address::generate(&s.env), Address::generate(&s.env));
+    let mut micro_beneficiaries = vec![&s.env];
+    micro_beneficiaries.push_back(crate::Beneficiary {
+        to: c.clone(),
+        bps: 5_000,
+    });
+    micro_beneficiaries.push_back(crate::Beneficiary {
+        to: d.clone(),
+        bps: 5_000,
+    });
+    let micro_id = s.client.create_campaign_beneficiaries(
+        &s.creator,
+        &micro_beneficiaries,
+        &s.verifier,
+        &s.token.address,
+        &CampaignKind::Emergency,
+        &String::from_str(&s.env, "ipfs://split-1-stroop"),
+        &(s.env.ledger().timestamp() + 30 * DAY),
+        &vec![&s.env, 10],
+    );
+    s.env.as_contract(&s.client.address, || {
+        crate::storage::set_milestone_stream_days(&s.env, micro_id, &vec![&s.env, 1]);
+    });
+    let micro_donor = s.donor(10);
+    s.client.donate(&micro_donor, &micro_id, &10);
+    s.client.approve_milestone(&micro_id, &s.proof());
+
+    let step = DAY / 10;
+    for _ in 0..10 {
+        jump(&s, step);
+        assert_eq!(s.client.claim_streamed_for(&c, &micro_id), 1);
+    }
+    assert_eq!(s.token.balance(&c), 5);
+    assert_eq!(s.token.balance(&d), 5);
+}

@@ -2353,6 +2353,7 @@ impl Aidline {
         let obligation_before = Self::campaign_obligation(env, campaign);
 
         let mut claimable: i128 = 0;
+        let mut total_claimed: i128 = 0;
         for index in 0..campaign.milestones_released {
             if let Some(mut stream) = storage::stream(env, campaign_id, index) {
                 let due = Self::vested(env, &stream) - stream.claimed;
@@ -2361,13 +2362,14 @@ impl Aidline {
                     storage::save_stream(env, campaign_id, index, &stream);
                     claimable += due;
                 }
+                total_claimed += stream.claimed;
             }
         }
         if claimable <= 0 {
             return Err(Error::NothingToClaim);
         }
 
-        Self::pay_beneficiaries(env, campaign, claimable)?;
+        Self::pay_streamed_beneficiaries(env, campaign, claimable, total_claimed)?;
         Self::sync_token_obligation(env, campaign, obligation_before);
         StreamClaimed {
             campaign_id,
@@ -4161,6 +4163,62 @@ impl Aidline {
                     campaign_id: campaign.id,
                     recipient: b.to,
                     amount: share,
+                }
+                .publish(env);
+            }
+        }
+        Ok(())
+    }
+
+    /// Splits a streamed claim across split-payout beneficiaries using cumulative
+    /// targets (`total_claimed * bps / 10_000 - already_paid`) so repeated
+    /// micro-claims cannot skew rounding dust to the first beneficiary.
+    fn pay_streamed_beneficiaries(
+        env: &Env,
+        campaign: &Campaign,
+        claimable: i128,
+        total_claimed: i128,
+    ) -> Result<(), Error> {
+        if claimable <= 0 {
+            return Ok(());
+        }
+        let from = env.current_contract_address();
+        let Some(list) = storage::beneficiaries(env, campaign.id) else {
+            return Self::transfer_if_positive(
+                env,
+                &campaign.token,
+                &from,
+                &campaign.beneficiary,
+                claimable,
+            );
+        };
+
+        let mut payouts: Vec<i128> = Vec::new(env);
+        let mut already_paid_list: Vec<i128> = Vec::new(env);
+        let mut remaining = claimable;
+        for b in list.iter() {
+            let already_paid = storage::stream_beneficiary_paid(env, campaign.id, &b.to);
+            let target = total_claimed * (b.bps as i128) / MAX_RATIO_BPS as i128;
+            let owed = (target - already_paid).max(0);
+            let pay = owed.min(remaining);
+            remaining -= pay;
+            payouts.push_back(pay);
+            already_paid_list.push_back(already_paid);
+        }
+        for (i, b) in list.iter().enumerate() {
+            let idx = i as u32;
+            let mut pay = payouts.get(idx).unwrap();
+            if i == 0 && remaining > 0 {
+                pay += remaining;
+            }
+            if pay > 0 {
+                let new_paid = already_paid_list.get(idx).unwrap() + pay;
+                storage::set_stream_beneficiary_paid(env, campaign.id, &b.to, new_paid);
+                Self::safe_transfer(env, &campaign.token, &from, &b.to, pay)?;
+                BeneficiaryPaid {
+                    campaign_id: campaign.id,
+                    recipient: b.to,
+                    amount: pay,
                 }
                 .publish(env);
             }
