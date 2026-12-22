@@ -3165,7 +3165,7 @@ impl Aidline {
             if !Self::is_overdue(env, &campaign) {
                 return Err(Error::RefundNotAvailable);
             }
-            Self::cancel_campaign_state(env, &mut campaign, Some(donor));
+            Self::cancel_campaign_state(env, &mut campaign, Some(&env.current_contract_address()));
         } else if expired && Self::settle_streams(env, &mut campaign) {
             // A campaign that expired was never cancelled, so its streams are
             // settled the first time a refund is taken (Issue #117). Every
