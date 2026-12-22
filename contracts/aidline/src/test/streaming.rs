@@ -126,3 +126,52 @@ fn stream_days_must_match_the_milestones() {
         Err(Ok(Error::InvalidStream))
     );
 }
+
+#[test]
+fn any_split_beneficiary_can_trigger_claim_streamed_for_and_outsiders_are_rejected() {
+    let s = Setup::new();
+    let (a, b, outsider) = (
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+        Address::generate(&s.env),
+    );
+    let mut beneficiaries = vec![&s.env];
+    beneficiaries.push_back(crate::Beneficiary {
+        to: a.clone(),
+        bps: 6_000,
+    });
+    beneficiaries.push_back(crate::Beneficiary {
+        to: b.clone(),
+        bps: 4_000,
+    });
+    let id = s.client.create_campaign_beneficiaries(
+        &s.creator,
+        &beneficiaries,
+        &s.verifier,
+        &s.token.address,
+        &CampaignKind::Emergency,
+        &String::from_str(&s.env, "ipfs://split-stream"),
+        &(s.env.ledger().timestamp() + 30 * DAY),
+        &vec![&s.env, 1_000],
+    );
+    s.env.as_contract(&s.client.address, || {
+        crate::storage::set_milestone_stream_days(&s.env, id, &vec![&s.env, 10]);
+    });
+
+    let donor = s.donor(1_000);
+    s.client.donate(&donor, &id, &1_000);
+    s.client.approve_milestone(&id, &s.proof());
+
+    jump(&s, 5 * DAY);
+
+    // Non-beneficiary caller is rejected with Unauthorized.
+    assert_eq!(
+        s.client.try_claim_streamed_for(&outsider, &id),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    // Secondary beneficiary triggers claim_streamed_for; both receive their bps share.
+    assert_eq!(s.client.claim_streamed_for(&b, &id), 500);
+    assert_eq!(s.token.balance(&a), 300);
+    assert_eq!(s.token.balance(&b), 200);
+}
