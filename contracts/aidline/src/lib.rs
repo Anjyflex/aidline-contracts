@@ -2519,7 +2519,8 @@ impl Aidline {
     ///
     /// # Errors
     /// - [`Error::CampaignNotFound`]: no campaign with `campaign_id` exists.
-    /// - [`Error::NotEmergencyCampaign`]: campaign `kind` is not `Emergency`.
+    /// - [`Error::NotEmergencyCampaign`]: campaign `kind` is not `Emergency`,
+    ///   or the campaign has a non-zero challenge window.
     /// - [`Error::NotVerifier`]: the campaign's verifier is no longer
     ///   registered.
     /// - [`Error::CampaignNotActive`] / [`Error::CampaignExpired`]: campaign
@@ -2539,8 +2540,10 @@ impl Aidline {
             return Err(Error::Paused);
         }
 
-        // Only Emergency campaigns may use the fast track.
-        if campaign.kind != CampaignKind::Emergency {
+        // Only Emergency campaigns without a challenge window may use the fast track.
+        if campaign.kind != CampaignKind::Emergency
+            || storage::challenge_window(&env, campaign_id) > 0
+        {
             return Err(Error::NotEmergencyCampaign);
         }
         if !storage::is_verifier(&env, &campaign.verifier) {
